@@ -10,7 +10,13 @@ import (
 
 const MaxBodyBytes = 1 << 20
 
+type positionHandler interface {
+	CreateTripPosition(http.ResponseWriter, *http.Request, api.TripId)
+	ListTripPositions(http.ResponseWriter, *http.Request, api.TripId)
+}
+
 type Handler struct {
+	positionHandler
 	logger       *slog.Logger
 	create       createTrip
 	finish       finishTrip
@@ -45,6 +51,10 @@ func (h *Handler) FinishTrip(
 	tripID api.TripId,
 ) {
 	h.finish.FinishTrip(w, r, tripID)
+}
+
+func (h *Handler) SetPositions(handler positionHandler) {
+	h.positionHandler = handler
 }
 
 var _ api.ServerInterface = (*Handler)(nil)

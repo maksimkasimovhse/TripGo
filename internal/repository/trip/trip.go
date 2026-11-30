@@ -37,7 +37,7 @@ var tripColumns = []string{
 	"id", "user_id", "driver_id",
 	"start_latitude", "start_longitude", "end_latitude", "end_longitude",
 	"price", statusColumn,
-	"started_at", "finished_at", "created_at", "updated_at",
+	"started_at", "finished_at", "last_position_at", "created_at", "updated_at",
 }
 
 func scanTrip(row pgx.Row) (trip.Trip, error) {
@@ -46,7 +46,7 @@ func scanTrip(row pgx.Row) (trip.Trip, error) {
 		&t.ID, &t.UserID, &t.DriverID,
 		&t.StartLatitude, &t.StartLongitude, &t.EndLatitude, &t.EndLongitude,
 		&t.Price, &t.Status,
-		&t.StartedAt, &t.FinishedAt, &t.CreatedAt, &t.UpdatedAt,
+		&t.StartedAt, &t.FinishedAt, &t.LastPositionAt, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
@@ -55,6 +55,10 @@ func scanTrip(row pgx.Row) (trip.Trip, error) {
 	t.StartedAt = t.StartedAt.UTC()
 	t.CreatedAt = t.CreatedAt.UTC()
 	t.UpdatedAt = t.UpdatedAt.UTC()
+	if t.LastPositionAt != nil {
+		last := t.LastPositionAt.UTC()
+		t.LastPositionAt = &last
+	}
 	if t.FinishedAt != nil {
 		f := t.FinishedAt.UTC()
 		t.FinishedAt = &f

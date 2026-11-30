@@ -1,7 +1,8 @@
 # Trip Service
 
 Сервис поездок TripGo. Лабораторная работа 1: HTTP API по контракту OpenAPI,
-хранение в PostgreSQL, собственный менеджер транзакций.
+хранение в PostgreSQL, собственный менеджер транзакций. ЛР3 добавляет маршрут
+поездки и фоновый опрос координат через Push Service.
 
 ## Требования
 
@@ -16,7 +17,7 @@
 
 ```bash
 tripgoctl cluster start        # один раз на машине
-tripgoctl environment start    # поднимает PostgreSQL и создаёт .env
+tripgoctl environment start    # поднимает PostgreSQL, Push Service и телеметрию
 make migrate                   # накатывает миграции
 make run                       # запускает сервис
 ```
@@ -57,7 +58,7 @@ curl -i localhost:8080/ready
 | `DATABASE_URL` | да | — | строка подключения к PostgreSQL |
 | `HTTP_ADDR` | нет | `:8080` | адрес HTTP-сервера |
 | `LOG_LEVEL` | нет | `info` | `debug`, `info`, `warn`, `error` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | нет | `http://localhost:4317` для gRPC, `http://localhost:4318` для HTTP | адрес Collector; для lab 02 берите из `.env` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | нет | `http://localhost:4317` для gRPC, `http://localhost:4318` для HTTP | адрес Collector; для ЛР3 берите из `.env` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | нет | `grpc` | `grpc` или `http/protobuf` |
 | `OTEL_TRACES_SAMPLER` | нет | `parentbased_always_on` | стратегия семплирования SDK |
 | `OTEL_TRACES_SAMPLER_ARG` | нет | — | доля для `traceidratio` / `parentbased_traceidratio`, от 0 до 1 |
@@ -102,7 +103,7 @@ curl -i localhost:8080/ready
 Ожидаемый ответ на обе команды: `200 OK` и `{"status":"ok"}`.
 
 Контейнер подключается к PostgreSQL через docker-сеть `kind`, по имени узла
-кластера и NodePort (`tripgo-local-control-plane:30203` для lab 02). Порт, который
+кластера и NodePort (`tripgo-local-control-plane:30303` для lab 03). Порт, который
 `tripgoctl` пробрасывает на хост (`localhost:2xxxx`), слушает только
 `127.0.0.1`, поэтому из контейнера он недоступен. Сеть и адрес можно
 переопределить: `make docker-run DOCKER_NETWORK=... DOCKER_DATABASE_URL=...`.
@@ -315,17 +316,17 @@ make run VERSION=lab02
 ```
 
 `tripgoctl connect` показывает адреса сервисов. Для lab 02 в `.env` обычно
-указаны `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:22318` и
+указаны `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:23318` и
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`. Альтернатива — gRPC:
-`http://localhost:22317` и `grpc`. Переменные `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+`http://localhost:23317` и `grpc`. Переменные `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
 и `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` имеют приоритет над общими настройками;
 для HTTP специфичный endpoint должен включать `/v1/traces`.
 В Docker используйте `make docker-run`: Collector доступен по NodePort
-`tripgo-local-control-plane:30206`; адрес меняется через `DOCKER_OTLP_ENDPOINT`.
+`tripgo-local-control-plane:30306`; адрес меняется через `DOCKER_OTLP_ENDPOINT`.
 
 В другом терминале сделайте запросы создания, получения и завершения поездки,
 затем откройте адрес Jaeger из `tripgoctl connect` (обычно
-<http://localhost:22686>). Выберите сервис `trip-service`, нажмите Find Traces
+<http://localhost:23686>). Выберите сервис `trip-service`, нажмите Find Traces
 и откройте запрос. В нём видны HTTP-спан и вложенные SQL-спаны. Можно также
 скопировать `trace_id` из JSON-лога в поле поиска по Trace ID.
 Для `POST /api/v1/trips` без ключа идемпотентности ожидаются `BEGIN`,
@@ -478,6 +479,60 @@ make test-integration
 ```bash
 go test -race -tags=integration ./internal/repository/trip -run TestTripCreateAndGetIntegration -count=2 -v
 ```
+
+## Опрос устаревших поездок
+
+```text
+тикер → сканер → ограниченная очередь → пул воркеров → Push Service
+            ↑                       ↑
+       PostgreSQL         POST координаты отменяет задачу
+```
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `POSITION_CHECK_INTERVAL` | `30s` | Период сканирования. Это также интервал повторного обнаружения поездки |
+| `POSITION_STALE_AFTER` | `60s` | Сколько времени может пройти без координат |
+| `POSITION_WORKERS` | `4` | Число воркеров |
+| `POSITION_QUEUE_SIZE` | `100` | Максимум ожидающих задач |
+| `PUSH_HTTP_URL` | обязательна | HTTP-адрес из `.env` от `tripgoctl` |
+| `PUSH_REQUEST_TIMEOUT` | `1s` | Таймаут задачи, включая повторную проверку БД и HTTP |
+| `POSITION_SCAN_BATCH_SIZE` | `100` | Размер порции. `0` включает базовый режим с одним запросом |
+| `POSITION_PRIORITY_QUEUE` | `false` | По умолчанию FIFO-канал. `true` включает порядок по времени и ID для всей очереди |
+
+Сканер делает один обход за тик. SQL отбирает только активные поездки,
+сортирует их по `COALESCE(last_position_at, started_at), id` и читает по
+частичному индексу. Порция продолжается по последней паре ключей. При
+первой переполненной постановке обход порциями останавливается. В базовом
+режиме сканер учитывает каждый результат постановки из полной выборки.
+Дроп логируется, поездка остаётся в БД и может попасть на следующий тик.
+Отправленные запросы не сохраняются, после рестарта сканер восстановит
+работу по данным БД. Приоритетный режим вытесняет самую свежую задачу,
+если новая ждёт дольше. Очередь в этом режиме хранится в отсортированном
+срезе с линейным перемещением элементов.
+
+В очереди и работе у поездки один слот. После успешного коммита координаты
+он отменяется. В FIFO-режиме воркер пропускает отменённую запись из канала,
+в приоритетном режиме она удаляется из очереди сразу. Перед пушем воркер
+повторно проверяет актуальность в БД, чтобы не отправить запрос по устаревшему
+результату сканера. Для уже начатой отправки отменяется контекст HTTP-запроса.
+
+Точка сохраняется вместе с обновлением `last_position_at` в одной транзакции.
+Условный UPDATE блокирует строку поездки и проверяет активный статус.
+`GREATEST` сохраняет более позднее время. GET возвращает точки в порядке
+`recorded_at, id`, для существующей поездки без точек возвращается пустой массив.
+
+При остановке сначала закрывается HTTP и завершаются текущие запросы. Затем
+останавливается сканер, воркеры дорабатывают очередь и закрываются HTTP-клиент,
+телеметрия и пул БД. Всё укладывается в общий `SHUTDOWN_TIMEOUT`. По окончании
+бюджета воркеры получают отмену. Задачи в памяти не переживают принудительный
+выход, при следующем запуске сканер снова найдёт устаревшие поездки.
+
+Проверки: `make test`, `make lint`, `make test-integration`.
+Для плана запроса выполните `psql "$DATABASE_URL" -f scripts/lab03-explain.sql`
+после миграций. Скрипт временно добавляет 5000 строк в транзакции и откатывает их.
+В Jaeger спан задачи имеет ссылку на спан сканера. В Grafana проверьте
+`tripgo_stale_checks_total`, `tripgo_position_requests_queue_size` и
+`tripgo_position_requests_workers_active`.
 
 ## Что сделано
 
