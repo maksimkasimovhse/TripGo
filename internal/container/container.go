@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -14,12 +15,14 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/maksimkasimovhse/TripGo/internal/config"
+	"github.com/maksimkasimovhse/TripGo/internal/gateway/push"
 	"github.com/maksimkasimovhse/TripGo/internal/generated"
 	httpmiddleware "github.com/maksimkasimovhse/TripGo/internal/http/middleware"
 	triphttp "github.com/maksimkasimovhse/TripGo/internal/http/trip"
 	createhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/create"
 	finishhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/finish"
 	gethttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/get"
+	positionhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/positions"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres/transaction"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/telemetry"
@@ -28,13 +31,17 @@ import (
 	createuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/create"
 	finishuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/finish"
 	getuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/get"
+	positionuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/positions"
+	positionworker "github.com/maksimkasimovhse/TripGo/internal/worker/positions"
 )
 
 type Container struct {
-	Server  *http.Server
-	pool    *pgxpool.Pool
-	tracing *sdktrace.TracerProvider
-	metrics *sdkmetric.MeterProvider
+	Server    *http.Server
+	positions *positionworker.Pool
+	push      *push.Client
+	pool      *pgxpool.Pool
+	tracing   *sdktrace.TracerProvider
+	metrics   *sdkmetric.MeterProvider
 }
 
 func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Container, error) {
@@ -90,6 +97,26 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 
 	h := triphttp.New(logger, createHandler, finishHandler, getHandler, pool, cfgEnv.QueryTimeout)
 
+	meter := resources.metrics.Meter("tripgo/positions")
+	saved, err := meter.Int64Counter("tripgo.positions.saved")
+	if err != nil {
+		return Container{}, err
+	}
+	workerMetrics, err := positionworker.NewMetrics(meter)
+	if err != nil {
+		return Container{}, err
+	}
+	resources.push, err = push.New(cfgEnv.PushHTTPURL, cfgEnv.PushRequestTimeout, tracing)
+	if err != nil {
+		return Container{}, err
+	}
+	workers := positionworker.New(positionworker.Config{
+		Workers: cfgEnv.PositionWorkers, QueueSize: cfgEnv.PositionQueueSize,
+		BatchSize: cfgEnv.PositionScanBatchSize, Priority: cfgEnv.PositionPriority,
+		StaleAfter: cfgEnv.PositionStaleAfter, Timeout: cfgEnv.PushRequestTimeout,
+	}, tripRepo, resources.push, logger, tracing.Tracer("tripgo/positions"), workerMetrics)
+	h.SetPositions(positionhttp.New(logger, positionuc.New(tripRepo, txm, workers, saved, time.Now)))
+
 	decorator := httpmiddleware.NewWithIdempotency(logger,
 		h,
 		&idempotencyUC,
@@ -118,11 +145,20 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 	resources.Server = srv
+	workers.Start(context.WithoutCancel(ctx), positionworker.NewTicker(cfgEnv.PositionCheckInterval))
+	resources.positions = workers
 	ready = true
 	return resources, nil
 }
 
 func (c *Container) Close(ctx context.Context) error {
+	var workerErr error
+	if c.positions != nil {
+		workerErr = c.positions.Stop(ctx)
+	}
+	if c.push != nil {
+		c.push.Close()
+	}
 	var metricsErr error
 	if c.metrics != nil {
 		metricsErr = c.metrics.Shutdown(ctx)
@@ -140,5 +176,5 @@ func (c *Container) Close(ctx context.Context) error {
 			poolErr = ctx.Err()
 		}
 	}
-	return errors.Join(metricsErr, poolErr, c.tracing.Shutdown(ctx))
+	return errors.Join(workerErr, metricsErr, poolErr, c.tracing.Shutdown(ctx))
 }

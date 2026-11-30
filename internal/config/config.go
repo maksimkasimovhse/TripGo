@@ -12,7 +12,15 @@ import (
 )
 
 type Config struct {
-	LogLevel string
+	LogLevel              string
+	PositionCheckInterval time.Duration
+	PositionScanBatchSize int
+	PositionPriority      bool
+	PositionStaleAfter    time.Duration
+	PositionWorkers       int
+	PositionQueueSize     int
+	PushHTTPURL           string
+	PushRequestTimeout    time.Duration
 
 	HTTPAddr          string
 	ShutdownTimeout   time.Duration
@@ -35,14 +43,26 @@ func Load() (Config, error) {
 	}
 
 	var errs []error
+	priority, err := strconv.ParseBool(getString("POSITION_PRIORITY_QUEUE", "false"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("POSITION_PRIORITY_QUEUE: %w", err))
+	}
 
 	cfg := Config{
-		HTTPAddr:          getString("HTTP_ADDR", ":8080"),
-		ShutdownTimeout:   getDuration("SHUTDOWN_TIMEOUT", 5*time.Second, &errs),
-		ReadHeaderTimeout: getDuration("HTTP_READ_HEADER_TIMEOUT", 2*time.Second, &errs),
-		ReadTimeout:       getDuration("HTTP_READ_TIMEOUT", 10*time.Second, &errs),
-		WriteTimeout:      getDuration("HTTP_WRITE_TIMEOUT", 10*time.Second, &errs),
-		IdleTimeout:       getDuration("HTTP_IDLE_TIMEOUT", 3*time.Minute, &errs),
+		PositionPriority:      priority,
+		PositionScanBatchSize: int(getInt32("POSITION_SCAN_BATCH_SIZE", 100, &errs)),
+		PositionCheckInterval: getDuration("POSITION_CHECK_INTERVAL", 30*time.Second, &errs),
+		PositionStaleAfter:    getDuration("POSITION_STALE_AFTER", 60*time.Second, &errs),
+		PositionWorkers:       int(getInt32("POSITION_WORKERS", 4, &errs)),
+		PositionQueueSize:     int(getInt32("POSITION_QUEUE_SIZE", 100, &errs)),
+		PushHTTPURL:           os.Getenv("PUSH_HTTP_URL"),
+		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
+		HTTPAddr:              getString("HTTP_ADDR", ":8080"),
+		ShutdownTimeout:       getDuration("SHUTDOWN_TIMEOUT", 5*time.Second, &errs),
+		ReadHeaderTimeout:     getDuration("HTTP_READ_HEADER_TIMEOUT", 2*time.Second, &errs),
+		ReadTimeout:           getDuration("HTTP_READ_TIMEOUT", 10*time.Second, &errs),
+		WriteTimeout:          getDuration("HTTP_WRITE_TIMEOUT", 10*time.Second, &errs),
+		IdleTimeout:           getDuration("HTTP_IDLE_TIMEOUT", 3*time.Minute, &errs),
 
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		MaxConns:        getInt32("DATABASE_MAX_CONNS", 10, &errs),
@@ -59,6 +79,15 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("LOG_LEVEL: must be debug, info, warn or error, got %q", cfg.LogLevel))
 	}
 
+	if cfg.PositionScanBatchSize < 0 {
+		errs = append(errs, errors.New("POSITION_SCAN_BATCH_SIZE must be nonnegative"))
+	}
+	if cfg.PositionWorkers <= 0 || cfg.PositionQueueSize <= 0 {
+		errs = append(errs, errors.New("POSITION_WORKERS and POSITION_QUEUE_SIZE must be positive"))
+	}
+	if cfg.PushHTTPURL == "" {
+		errs = append(errs, errors.New("PUSH_HTTP_URL is required"))
+	}
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}

@@ -6,8 +6,9 @@ IMAGE ?= trip-service:local
 VERSION ?= dev
 LDFLAGS := -X github.com/maksimkasimovhse/TripGo/internal/infra/telemetry.Version=$(VERSION)
 DOCKER_NETWORK ?= kind
-DOCKER_DATABASE_URL ?= postgres://tripgo:tripgo@tripgo-local-control-plane:30203/tripgo?sslmode=disable
-DOCKER_OTLP_ENDPOINT ?= http://tripgo-local-control-plane:30206
+DOCKER_DATABASE_URL ?= postgres://tripgo:tripgo@tripgo-local-control-plane:30303/tripgo?sslmode=disable
+DOCKER_OTLP_ENDPOINT ?= http://tripgo-local-control-plane:30306
+DOCKER_PUSH_HTTP_URL ?= http://tripgo-local-control-plane:30308
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT := $(CURDIR)/bin/tools/golangci-lint/$(GOLANGCI_LINT_VERSION)/golangci-lint
 
@@ -17,7 +18,7 @@ generate: generate-mocks
 	go tool oapi-codegen \
 		-generate types,chi-server \
 		-package api \
-		-include-operation-ids createTrip,getTrip,finishTrip,health,ready \
+		-include-operation-ids createTrip,getTrip,finishTrip,health,ready,createTripPosition,listTripPositions \
 		-o internal/generated/api.gen.go \
 		contracts/openapi/trip-service.openapi.yaml
 
@@ -56,6 +57,14 @@ docker-build:
 docker-run:
 	docker run --rm -p 8080:8080 --network $(DOCKER_NETWORK) \
 	  -e DATABASE_URL='$(DOCKER_DATABASE_URL)' \
+	  -e PUSH_HTTP_URL='$(DOCKER_PUSH_HTTP_URL)' \
+	  -e POSITION_WORKERS='$(or $(POSITION_WORKERS),4)' \
+	  -e POSITION_QUEUE_SIZE='$(or $(POSITION_QUEUE_SIZE),100)' \
+	  -e POSITION_STALE_AFTER='$(or $(POSITION_STALE_AFTER),60s)' \
+	  -e POSITION_CHECK_INTERVAL='$(or $(POSITION_CHECK_INTERVAL),30s)' \
+	  -e PUSH_REQUEST_TIMEOUT='$(or $(PUSH_REQUEST_TIMEOUT),1s)' \
+	  -e POSITION_SCAN_BATCH_SIZE='$(or $(POSITION_SCAN_BATCH_SIZE),100)' \
+	  -e POSITION_PRIORITY_QUEUE='$(or $(POSITION_PRIORITY_QUEUE),false)' \
 	  -e LOG_LEVEL='$(LOG_LEVEL)' \
 	  -e OTEL_EXPORTER_OTLP_ENDPOINT='$(DOCKER_OTLP_ENDPOINT)' \
 	  -e OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
