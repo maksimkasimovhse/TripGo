@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/maksimkasimovhse/TripGo/internal/config"
 	"github.com/maksimkasimovhse/TripGo/internal/container"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/telemetry"
+	"google.golang.org/grpc"
 )
 
 func Run(ctx context.Context) error {
@@ -24,29 +26,48 @@ func Run(ctx context.Context) error {
 	}
 	logger := telemetry.NewLogger(level)
 
+	grpcListener, err := net.Listen("tcp", cfgEnv.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer grpcListener.Close()
+
 	containerApp, err := container.New(ctx, logger, &cfgEnv)
 	if err != nil {
 		return fmt.Errorf("build application: %w", err)
 	}
 	logger.InfoContext(ctx, "service starting", "addr", cfgEnv.HTTPAddr)
 
-	srvErr := make(chan error, 1)
+	srvErr := make(chan error, 2)
 	go func() {
 		if err := containerApp.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			srvErr <- err
+			srvErr <- fmt.Errorf("http server: %w", err)
+		}
+	}()
+
+	go func() {
+		if err := containerApp.GRPCServer.Serve(grpcListener); err != nil &&
+			!errors.Is(err, grpc.ErrServerStopped) {
+			srvErr <- fmt.Errorf("grpc server: %w", err)
 		}
 	}()
 
 	var serveErr error
 	select {
 	case err := <-srvErr:
-		serveErr = fmt.Errorf("http server: %w", err)
+		serveErr = err
 	case <-ctx.Done():
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), cfgEnv.ShutdownTimeout)
 	defer shutdownCancel()
-	return errors.Join(serveErr, shutdown(shutdownCtx, logger, containerApp.Server, containerApp.Close))
+	return errors.Join(serveErr, shutdown(shutdownCtx, logger, containerApp.Server, func(ctx context.Context) error {
+		stop := context.AfterFunc(ctx, containerApp.GRPCServer.Stop)
+		defer stop()
+
+		containerApp.GRPCServer.GracefulStop()
+		return containerApp.Close(ctx)
+	}))
 }
 
 func shutdown(ctx context.Context, logger *slog.Logger, server *http.Server, closeResources func(context.Context) error) error {

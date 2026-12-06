@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package tripgo.trip.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/maksimkasimovhse/TripGo/internal/generated/trip/v1;tripv1";
+
+service TripService {
+  rpc GetTrip(GetTripRequest) returns (Trip);
+}
+
+message GetTripRequest {
+    string trip_id = 1;
+}
+
+message Trip {
+    string id = 1;
+    string user_id = 2;
+    string driver_id = 3;
+    Coordinates start_point = 4;
+    Coordinates end_point = 5;
+    int64 price = 6;
+    TripStatus status = 7;
+    google.protobuf.Timestamp started_at = 8;
+    google.protobuf.Timestamp finished_at = 9;
+    google.protobuf.Timestamp last_position_at = 10;
+}
+
+message Coordinates {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+enum TripStatus {
+  TRIP_STATUS_UNSPECIFIED = 0;
+  TRIP_STATUS_ACTIVE = 1;
+  TRIP_STATUS_COMPLETED = 2;
+}

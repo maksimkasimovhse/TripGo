@@ -23,6 +23,7 @@ type Config struct {
 	PushRequestTimeout    time.Duration
 
 	HTTPAddr          string
+	GRPCAddr          string
 	ShutdownTimeout   time.Duration
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       time.Duration
@@ -58,6 +59,7 @@ func Load() (Config, error) {
 		PushHTTPURL:           os.Getenv("PUSH_HTTP_URL"),
 		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
 		HTTPAddr:              getString("HTTP_ADDR", ":8080"),
+		GRPCAddr:              getString("GRPC_ADDR", ":9091"),
 		ShutdownTimeout:       getDuration("SHUTDOWN_TIMEOUT", 5*time.Second, &errs),
 		ReadHeaderTimeout:     getDuration("HTTP_READ_HEADER_TIMEOUT", 2*time.Second, &errs),
 		ReadTimeout:           getDuration("HTTP_READ_TIMEOUT", 10*time.Second, &errs),

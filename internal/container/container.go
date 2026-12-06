@@ -13,10 +13,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"github.com/maksimkasimovhse/TripGo/internal/config"
 	"github.com/maksimkasimovhse/TripGo/internal/gateway/push"
-	"github.com/maksimkasimovhse/TripGo/internal/generated"
+	api "github.com/maksimkasimovhse/TripGo/internal/generated"
+	tripv1 "github.com/maksimkasimovhse/TripGo/internal/generated/trip/v1"
+	tripgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip"
 	httpmiddleware "github.com/maksimkasimovhse/TripGo/internal/http/middleware"
 	triphttp "github.com/maksimkasimovhse/TripGo/internal/http/trip"
 	createhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/create"
@@ -26,7 +32,7 @@ import (
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres/transaction"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/telemetry"
-	"github.com/maksimkasimovhse/TripGo/internal/repository/trip"
+	repository "github.com/maksimkasimovhse/TripGo/internal/repository/trip"
 	"github.com/maksimkasimovhse/TripGo/internal/usecase/idempotency"
 	createuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/create"
 	finishuc "github.com/maksimkasimovhse/TripGo/internal/usecase/trip/finish"
@@ -36,12 +42,13 @@ import (
 )
 
 type Container struct {
-	Server    *http.Server
-	positions *positionworker.Pool
-	push      *push.Client
-	pool      *pgxpool.Pool
-	tracing   *sdktrace.TracerProvider
-	metrics   *sdkmetric.MeterProvider
+	Server     *http.Server
+	GRPCServer *grpc.Server
+	positions  *positionworker.Pool
+	push       *push.Client
+	pool       *pgxpool.Pool
+	tracing    *sdktrace.TracerProvider
+	metrics    *sdkmetric.MeterProvider
 }
 
 func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Container, error) {
@@ -95,6 +102,8 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	finishHandler := finishhttp.New(logger, &finishUC)
 	getHandler := gethttp.New(logger, &getUC)
 
+	grpcHandler := tripgrpc.New(&getUC)
+
 	h := triphttp.New(logger, createHandler, finishHandler, getHandler, pool, cfgEnv.QueryTimeout)
 
 	meter := resources.metrics.Meter("tripgo/positions")
@@ -144,6 +153,14 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 		IdleTimeout:       cfgEnv.IdleTimeout,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
+
+	resources.GRPCServer = grpc.NewServer()
+	tripv1.RegisterTripServiceServer(resources.GRPCServer, &grpcHandler)
+
+	healthServer := health.NewServer()
+	grpc_health_v1.RegisterHealthServer(resources.GRPCServer, healthServer)
+	reflection.Register(resources.GRPCServer)
+
 	resources.Server = srv
 	workers.Start(context.WithoutCancel(ctx), positionworker.NewTicker(cfgEnv.PositionCheckInterval))
 	resources.positions = workers
