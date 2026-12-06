@@ -15,7 +15,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
-	"google.golang.org/grpc/health/grpc_health_v1"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
 
 	"github.com/maksimkasimovhse/TripGo/internal/config"
@@ -23,6 +23,10 @@ import (
 	api "github.com/maksimkasimovhse/TripGo/internal/generated"
 	tripv1 "github.com/maksimkasimovhse/TripGo/internal/generated/trip/v1"
 	tripgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip"
+	creategrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/create"
+	finishgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/finish"
+	getgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/get"
+	positionsgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/positions"
 	httpmiddleware "github.com/maksimkasimovhse/TripGo/internal/http/middleware"
 	triphttp "github.com/maksimkasimovhse/TripGo/internal/http/trip"
 	createhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/create"
@@ -102,8 +106,6 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	finishHandler := finishhttp.New(logger, &finishUC)
 	getHandler := gethttp.New(logger, &getUC)
 
-	grpcHandler := tripgrpc.New(&getUC)
-
 	h := triphttp.New(logger, createHandler, finishHandler, getHandler, pool, cfgEnv.QueryTimeout)
 
 	meter := resources.metrics.Meter("tripgo/positions")
@@ -124,7 +126,8 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 		BatchSize: cfgEnv.PositionScanBatchSize, Priority: cfgEnv.PositionPriority,
 		StaleAfter: cfgEnv.PositionStaleAfter, Timeout: cfgEnv.PushRequestTimeout,
 	}, tripRepo, resources.push, logger, tracing.Tracer("tripgo/positions"), workerMetrics)
-	h.SetPositions(positionhttp.New(logger, positionuc.New(tripRepo, txm, workers, saved, time.Now)))
+	positionsUC := positionuc.New(tripRepo, txm, workers, saved, time.Now)
+	h.SetPositions(positionhttp.New(logger, positionsUC))
 
 	decorator := httpmiddleware.NewWithIdempotency(logger,
 		h,
@@ -155,10 +158,16 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	}
 
 	resources.GRPCServer = grpc.NewServer()
-	tripv1.RegisterTripServiceServer(resources.GRPCServer, &grpcHandler)
+	grpcHandler := tripgrpc.New(
+		creategrpc.New(&createUC),
+		getgrpc.New(&getUC),
+		finishgrpc.New(&finishUC),
+		positionsgrpc.New(positionsUC),
+	)
+	tripv1.RegisterTripServiceServer(resources.GRPCServer, grpcHandler)
 
 	healthServer := health.NewServer()
-	grpc_health_v1.RegisterHealthServer(resources.GRPCServer, healthServer)
+	healthv1.RegisterHealthServer(resources.GRPCServer, healthServer)
 	reflection.Register(resources.GRPCServer)
 
 	resources.Server = srv

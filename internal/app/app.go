@@ -8,10 +8,11 @@ import (
 	"net"
 	"net/http"
 
+	"google.golang.org/grpc"
+
 	"github.com/maksimkasimovhse/TripGo/internal/config"
 	"github.com/maksimkasimovhse/TripGo/internal/container"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/telemetry"
-	"google.golang.org/grpc"
 )
 
 func Run(ctx context.Context) error {
