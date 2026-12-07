@@ -14,6 +14,12 @@ type Position struct {
 	RecordedAt time.Time
 }
 
+type PositionFilter struct {
+	From  *time.Time
+	To    *time.Time
+	Limit int32
+}
+
 func (p Position) Validate(now time.Time) error {
 	if !validCoordinates(p.Latitude, p.Longitude) {
 		return &ValidationError{Field: "coordinates", Message: "are out of range"}

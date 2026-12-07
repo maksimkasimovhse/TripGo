@@ -15,7 +15,7 @@ import (
 
 type usecase interface {
 	Save(context.Context, trip.Position) (trip.Position, error)
-	List(context.Context, uuid.UUID) ([]trip.Position, error)
+	ListFiltered(context.Context, uuid.UUID, trip.PositionFilter) ([]trip.Position, error)
 }
 
 type Handler struct {
@@ -58,7 +58,23 @@ func (h Handler) ListPositions(ctx context.Context, req *tripv1.ListPositionsReq
 		return nil, status.Error(codes.InvalidArgument, "trip_id must be a UUID")
 	}
 
-	points, err := h.uc.List(ctx, id)
+	filter := trip.PositionFilter{Limit: req.GetLimit()}
+	if from := req.GetFrom(); from != nil {
+		if err := from.CheckValid(); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "from must be a valid timestamp")
+		}
+		at := from.AsTime()
+		filter.From = &at
+	}
+	if to := req.GetTo(); to != nil {
+		if err := to.CheckValid(); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "to must be a valid timestamp")
+		}
+		at := to.AsTime()
+		filter.To = &at
+	}
+
+	points, err := h.uc.ListFiltered(ctx, id, filter)
 	if err != nil {
 		return nil, domainerror.Status(err)
 	}

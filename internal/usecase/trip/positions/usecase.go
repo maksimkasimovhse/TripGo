@@ -45,5 +45,15 @@ func (u *Usecase) Save(ctx context.Context, p trip.Position) (trip.Position, err
 }
 
 func (u *Usecase) List(ctx context.Context, id uuid.UUID) ([]trip.Position, error) {
-	return u.repo.ListPositions(ctx, id)
+	return u.ListFiltered(ctx, id, trip.PositionFilter{})
+}
+
+func (u *Usecase) ListFiltered(ctx context.Context, id uuid.UUID, filter trip.PositionFilter) ([]trip.Position, error) {
+	if filter.Limit < 0 {
+		return nil, &trip.ValidationError{Field: "limit", Message: "must be non-negative"}
+	}
+	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
+		return nil, &trip.ValidationError{Field: "from", Message: "must be at or before to"}
+	}
+	return u.repo.ListPositions(ctx, id, filter)
 }

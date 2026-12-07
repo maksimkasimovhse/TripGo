@@ -69,6 +69,11 @@ message Position {
 
 message ListPositionsRequest {
   string trip_id = 1;
+  // Inclusive bounds. Omit a bound to leave that side unrestricted.
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  // Maximum number of points in chronological order. Zero means no limit.
+  int32 limit = 4;
 }
 
 message ListPositionsResponse {

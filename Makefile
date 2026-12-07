@@ -6,21 +6,33 @@ IMAGE ?= trip-service:local
 VERSION ?= dev
 LDFLAGS := -X github.com/maksimkasimovhse/TripGo/internal/infra/telemetry.Version=$(VERSION)
 DOCKER_NETWORK ?= kind
-DOCKER_DATABASE_URL ?= postgres://tripgo:tripgo@tripgo-local-control-plane:30303/tripgo?sslmode=disable
-DOCKER_OTLP_ENDPOINT ?= http://tripgo-local-control-plane:30306
-DOCKER_PUSH_HTTP_URL ?= http://tripgo-local-control-plane:30308
+DOCKER_DATABASE_URL ?= postgres://tripgo:tripgo@tripgo-local-control-plane:30403/tripgo?sslmode=disable
+DOCKER_OTLP_ENDPOINT ?= http://tripgo-local-control-plane:30406
+DOCKER_PUSH_GRPC_ADDR ?= tripgo-local-control-plane:30409
+PROTOC ?= protoc
+PROTOC_INCLUDE ?= $(wildcard $(HOME)/.local/include)
+PROTO_TOOLS := $(CURDIR)/bin/tools
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT := $(CURDIR)/bin/tools/golangci-lint/$(GOLANGCI_LINT_VERSION)/golangci-lint
 
-.PHONY: generate migrate migrate-down migrate-status run test test-integration docker-build docker-run generate-mocks lint fmt
+.PHONY: generate generate-proto migrate migrate-down migrate-status run test test-integration docker-build docker-run generate-mocks lint fmt
 
-generate: generate-mocks
+generate: generate-mocks generate-proto
 	go tool oapi-codegen \
 		-generate types,chi-server \
 		-package api \
 		-include-operation-ids createTrip,getTrip,finishTrip,health,ready,createTripPosition,listTripPositions \
 		-o internal/generated/api.gen.go \
 		contracts/openapi/trip-service.openapi.yaml
+
+generate-proto:
+	GOBIN="$(PROTO_TOOLS)" go install google.golang.org/protobuf/cmd/protoc-gen-go google.golang.org/grpc/cmd/protoc-gen-go-grpc
+	$(PROTOC) -I contracts/proto $(if $(PROTOC_INCLUDE),-I "$(PROTOC_INCLUDE)") \
+		--plugin=protoc-gen-go="$(PROTO_TOOLS)/protoc-gen-go" \
+		--plugin=protoc-gen-go-grpc="$(PROTO_TOOLS)/protoc-gen-go-grpc" \
+		--go_out=internal/generated --go_opt=paths=source_relative \
+		--go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+		contracts/proto/trip/v1/trip_service.proto contracts/proto/push/v1/push.proto
 
 migrate:
 	go tool goose -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" up
@@ -57,7 +69,7 @@ docker-build:
 docker-run:
 	docker run --rm -p 8080:8080 --network $(DOCKER_NETWORK) \
 	  -e DATABASE_URL='$(DOCKER_DATABASE_URL)' \
-	  -e PUSH_HTTP_URL='$(DOCKER_PUSH_HTTP_URL)' \
+	  -e PUSH_GRPC_ADDR='$(DOCKER_PUSH_GRPC_ADDR)' \
 	  -e POSITION_WORKERS='$(or $(POSITION_WORKERS),4)' \
 	  -e POSITION_QUEUE_SIZE='$(or $(POSITION_QUEUE_SIZE),100)' \
 	  -e POSITION_STALE_AFTER='$(or $(POSITION_STALE_AFTER),60s)' \

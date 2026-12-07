@@ -22,6 +22,7 @@ import (
 	"github.com/maksimkasimovhse/TripGo/internal/gateway/push"
 	api "github.com/maksimkasimovhse/TripGo/internal/generated"
 	tripv1 "github.com/maksimkasimovhse/TripGo/internal/generated/trip/v1"
+	grpcmiddleware "github.com/maksimkasimovhse/TripGo/internal/grpc/middleware"
 	tripgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip"
 	creategrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/create"
 	finishgrpc "github.com/maksimkasimovhse/TripGo/internal/grpc/trip/finish"
@@ -117,7 +118,8 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	if err != nil {
 		return Container{}, err
 	}
-	resources.push, err = push.New(cfgEnv.PushHTTPURL, cfgEnv.PushRequestTimeout, tracing)
+	resources.push, err = push.New(cfgEnv.PushGRPCAddr, cfgEnv.PushRequestTimeout, logger,
+		tracing.Tracer("tripgo/push"), resources.metrics.Meter("tripgo/push"))
 	if err != nil {
 		return Container{}, err
 	}
@@ -157,7 +159,11 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 
-	resources.GRPCServer = grpc.NewServer()
+	interceptors, err := grpcmiddleware.Unary(logger, tracing.Tracer("tripgo/grpc"), resources.metrics.Meter("tripgo/grpc"))
+	if err != nil {
+		return Container{}, err
+	}
+	resources.GRPCServer = grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...))
 	grpcHandler := tripgrpc.New(
 		creategrpc.New(&createUC),
 		getgrpc.New(&getUC),
@@ -182,8 +188,9 @@ func (c *Container) Close(ctx context.Context) error {
 	if c.positions != nil {
 		workerErr = c.positions.Stop(ctx)
 	}
+	var pushErr error
 	if c.push != nil {
-		c.push.Close()
+		pushErr = c.push.Close()
 	}
 	var metricsErr error
 	if c.metrics != nil {
@@ -202,5 +209,5 @@ func (c *Container) Close(ctx context.Context) error {
 			poolErr = ctx.Err()
 		}
 	}
-	return errors.Join(workerErr, metricsErr, poolErr, c.tracing.Shutdown(ctx))
+	return errors.Join(workerErr, pushErr, metricsErr, poolErr, c.tracing.Shutdown(ctx))
 }

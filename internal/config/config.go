@@ -19,7 +19,7 @@ type Config struct {
 	PositionStaleAfter    time.Duration
 	PositionWorkers       int
 	PositionQueueSize     int
-	PushHTTPURL           string
+	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
 
 	HTTPAddr          string
@@ -56,7 +56,7 @@ func Load() (Config, error) {
 		PositionStaleAfter:    getDuration("POSITION_STALE_AFTER", 60*time.Second, &errs),
 		PositionWorkers:       int(getInt32("POSITION_WORKERS", 4, &errs)),
 		PositionQueueSize:     int(getInt32("POSITION_QUEUE_SIZE", 100, &errs)),
-		PushHTTPURL:           os.Getenv("PUSH_HTTP_URL"),
+		PushGRPCAddr:          os.Getenv("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
 		HTTPAddr:              getString("HTTP_ADDR", ":8080"),
 		GRPCAddr:              getString("GRPC_ADDR", ":9091"),
@@ -87,8 +87,8 @@ func Load() (Config, error) {
 	if cfg.PositionWorkers <= 0 || cfg.PositionQueueSize <= 0 {
 		errs = append(errs, errors.New("POSITION_WORKERS and POSITION_QUEUE_SIZE must be positive"))
 	}
-	if cfg.PushHTTPURL == "" {
-		errs = append(errs, errors.New("PUSH_HTTP_URL is required"))
+	if cfg.PushGRPCAddr == "" {
+		errs = append(errs, errors.New("PUSH_GRPC_ADDR is required"))
 	}
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))

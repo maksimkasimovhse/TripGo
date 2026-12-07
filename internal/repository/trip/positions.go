@@ -48,12 +48,30 @@ func (r *TripRepository) InsertPosition(ctx context.Context, p trip.Position) (t
 	return p, nil
 }
 
-func (r *TripRepository) ListPositions(ctx context.Context, id uuid.UUID) ([]trip.Position, error) {
+func (r *TripRepository) ListPositions(ctx context.Context, id uuid.UUID, filter trip.PositionFilter) ([]trip.Position, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
-	rows, err := r.pool.Query(ctx, `SELECT p.id,p.latitude,p.longitude,p.recorded_at
- FROM trips t LEFT JOIN trip_positions p ON p.trip_id=t.id
- WHERE t.id=$1 ORDER BY p.recorded_at,p.id`, id)
+
+	from := filter.From
+	if from != nil && from.Nanosecond()%int(time.Microsecond) != 0 {
+		// Lower bounds round up to the precision of PostgreSQL timestamps.
+		at := from.Truncate(time.Microsecond).Add(time.Microsecond)
+		from = &at
+	}
+
+	rows, err := r.pool.Query(ctx, `SELECT p.id, p.latitude, p.longitude, p.recorded_at
+ FROM trips t
+ LEFT JOIN LATERAL (
+   SELECT id, latitude, longitude, recorded_at
+   FROM trip_positions
+   WHERE trip_id = t.id
+     AND ($2::timestamptz IS NULL OR recorded_at >= $2)
+     AND ($3::timestamptz IS NULL OR recorded_at <= $3)
+   ORDER BY recorded_at, id
+   LIMIT NULLIF($4::integer, 0)
+ ) p ON true
+ WHERE t.id = $1
+ ORDER BY p.recorded_at, p.id`, id, from, filter.To, filter.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list positions: %w", err)
 	}
