@@ -6,6 +6,10 @@ IMAGE ?= trip-service:local
 VERSION ?= dev
 LDFLAGS := -X github.com/maksimkasimovhse/TripGo/internal/infra/telemetry.Version=$(VERSION)
 DOCKER_NETWORK ?= kind
+DOCKER_HTTP_PORT ?= 8080
+DOCKER_GRPC_PORT ?= 9091
+DOCKER_BROKER_BROKERS ?= tripgo-local-control-plane:30402
+DOCKER_BROKER_ADVERTISED_ADDR ?= localhost:24092
 DOCKER_DATABASE_URL ?= postgres://tripgo:tripgo@tripgo-local-control-plane:30403/tripgo?sslmode=disable
 DOCKER_OTLP_ENDPOINT ?= http://tripgo-local-control-plane:30406
 DOCKER_PUSH_GRPC_ADDR ?= tripgo-local-control-plane:30409
@@ -67,9 +71,15 @@ docker-build:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE) .
 
 docker-run:
-	docker run --rm -p 8080:8080 --network $(DOCKER_NETWORK) \
+	docker run --rm -p $(DOCKER_HTTP_PORT):8080 -p $(DOCKER_GRPC_PORT):9091 --network $(DOCKER_NETWORK) \
 	  -e DATABASE_URL='$(DOCKER_DATABASE_URL)' \
 	  -e PUSH_GRPC_ADDR='$(DOCKER_PUSH_GRPC_ADDR)' \
+	  -e BROKER_BROKERS='$(DOCKER_BROKER_BROKERS)' \
+	  -e BROKER_ADVERTISED_ADDR='$(DOCKER_BROKER_ADVERTISED_ADDR)' \
+	  -e TRIP_EVENTS_TOPIC='$(or $(TRIP_EVENTS_TOPIC),trip.events.v1)' \
+	  -e TRIP_COMMANDS_TOPIC='$(or $(TRIP_COMMANDS_TOPIC),trip.commands.v1)' \
+	  -e TRIP_COMMANDS_DLQ_TOPIC='$(or $(TRIP_COMMANDS_DLQ_TOPIC),trip.commands.v1.dlq)' \
+	  -e CONSUMER_GROUP='$(or $(CONSUMER_GROUP),trip-service)' \
 	  -e POSITION_WORKERS='$(or $(POSITION_WORKERS),4)' \
 	  -e POSITION_QUEUE_SIZE='$(or $(POSITION_QUEUE_SIZE),100)' \
 	  -e POSITION_STALE_AFTER='$(or $(POSITION_STALE_AFTER),60s)' \

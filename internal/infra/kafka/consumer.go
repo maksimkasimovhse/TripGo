@@ -21,10 +21,10 @@ type Consumer struct {
 	done   chan struct{}
 }
 
-func StartConsumer(brokers []string, groupID, topic string, handle func(context.Context, kafkago.Message) error, logger *slog.Logger) (*Consumer, error) {
+func (b *Broker) StartConsumer(groupID, topic string, handle func(context.Context, kafkago.Message) error, logger *slog.Logger) (*Consumer, error) {
 	config := kafkago.ConsumerGroupConfig{
-		ID: groupID, Topics: []string{topic}, Brokers: brokers,
-		Dialer: &kafkago.Dialer{Timeout: 3 * time.Second}, StartOffset: kafkago.FirstOffset,
+		ID: groupID, Topics: []string{topic}, Brokers: b.addresses,
+		Dialer: b.dialer, StartOffset: kafkago.FirstOffset,
 	}
 	group, err := kafkago.NewConsumerGroup(config)
 	if err != nil {

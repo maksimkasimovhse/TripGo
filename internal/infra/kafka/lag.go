@@ -10,8 +10,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-func ObserveConsumerLag(brokers []string, group, topic string, meter metric.Meter, logger *slog.Logger) error {
-	client := &kafkago.Client{Addr: kafkago.TCP(brokers...)}
+func (b *Broker) ObserveConsumerLag(group, topic string, meter metric.Meter, logger *slog.Logger) error {
+	client := &kafkago.Client{Addr: kafkago.TCP(b.addresses...), Transport: b.transport}
 	gauge, err := meter.Int64ObservableGauge("tripgo.consumer.lag", metric.WithUnit("{message}"))
 	if err != nil {
 		return fmt.Errorf("create consumer lag gauge: %w", err)

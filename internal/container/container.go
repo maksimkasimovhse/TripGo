@@ -55,6 +55,7 @@ type Container struct {
 	GRPCServer *grpc.Server
 	positions  *positionworker.Pool
 	push       *push.Client
+	broker     *kafka.Broker
 	events     *kafkago.Writer
 	dlq        *kafkago.Writer
 	commands   *kafka.Consumer
@@ -111,7 +112,8 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 		PublishTripCompleted(context.Context, trip.Trip) error
 	}
 	if len(cfgEnv.BrokerBrokers) > 0 {
-		resources.events = kafka.NewWriter(cfgEnv.BrokerBrokers, cfgEnv.TripEventsTopic)
+		resources.broker = kafka.NewBroker(cfgEnv.BrokerBrokers, cfgEnv.BrokerAdvertisedAddr)
+		resources.events = resources.broker.NewWriter(cfgEnv.TripEventsTopic)
 		publisher, err = kafka.NewTripCompletedPublisher(resources.events, cfgEnv.TripEventsTopic, resources.metrics.Meter("tripgo/kafka"))
 		if err != nil {
 			return Container{}, err
@@ -194,16 +196,16 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	reflection.Register(resources.GRPCServer)
 
 	if len(cfgEnv.BrokerBrokers) > 0 {
-		resources.dlq = kafka.NewWriter(cfgEnv.BrokerBrokers, cfgEnv.TripCommandsDLQTopic)
+		resources.dlq = resources.broker.NewWriter(cfgEnv.TripCommandsDLQTopic)
 		meter := resources.metrics.Meter("tripgo/kafka")
-		if err := kafka.ObserveConsumerLag(cfgEnv.BrokerBrokers, cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, meter, logger); err != nil {
+		if err := resources.broker.ObserveConsumerLag(cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, meter, logger); err != nil {
 			return Container{}, err
 		}
 		handler, err := tripcommands.New(&createUC, resources.dlq, logger, meter)
 		if err != nil {
 			return Container{}, err
 		}
-		resources.commands, err = kafka.StartConsumer(cfgEnv.BrokerBrokers, cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, handler.Handle, logger)
+		resources.commands, err = resources.broker.StartConsumer(cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, handler.Handle, logger)
 		if err != nil {
 			return Container{}, err
 		}
@@ -239,6 +241,9 @@ func (c *Container) Close(ctx context.Context) error {
 	var metricsErr error
 	if c.metrics != nil {
 		metricsErr = c.metrics.Shutdown(ctx)
+	}
+	if c.broker != nil {
+		c.broker.Close()
 	}
 	var poolErr error
 	if c.pool != nil {

@@ -200,11 +200,16 @@ curl -i localhost:8080/ready
 
 Ожидаемый ответ на обе команды: `200 OK` и `{"status":"ok"}`.
 
-Контейнер подключается к PostgreSQL и Push Service через docker-сеть `kind`,
-по имени узла кластера и NodePort (`30403` и `30409` для ЛР4). Порт, который
-`tripgoctl` пробрасывает на хост (`localhost:2xxxx`), слушает только
-`127.0.0.1`, поэтому из контейнера он недоступен. Сеть и адрес можно
-переопределить через `DOCKER_NETWORK`, `DOCKER_DATABASE_URL` и `DOCKER_PUSH_GRPC_ADDR`.
+По умолчанию с хоста доступны HTTP на порту 8080 и gRPC на порту 9091.
+Порты хоста можно переопределить через `DOCKER_HTTP_PORT` и `DOCKER_GRPC_PORT`.
+
+Контейнер подключается к сервисам через сеть `kind` по имени узла кластера
+и NodePort. Для ЛР4 это `30403` (PostgreSQL), `30409` (Push Service) и `30402`
+(Redpanda). Адрес брокера для контейнера задаётся через `DOCKER_BROKER_BROKERS`.
+Учебная Redpanda объявляет адрес `localhost:24092` в метаданных Kafka.
+`DOCKER_BROKER_ADVERTISED_ADDR` задаёт этот адрес, чтобы TripGo использовал
+вместо него доступный из контейнера NodePort. Для брокера, чей объявленный
+адрес уже доступен из контейнера, передайте `DOCKER_BROKER_ADVERTISED_ADDR=`.
 
 **Размер итогового образа:** 22.8 MB на диске (`docker images`, колонка
 `DISK USAGE`), около 5.2 MB в сжатом виде (`CONTENT SIZE`).

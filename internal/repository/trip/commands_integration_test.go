@@ -57,8 +57,10 @@ func TestTripCommandsKafkaIntegration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	writer := kafka.NewWriter(brokers, topic)
-	dlq := kafka.NewWriter(brokers, dlqTopic)
+	broker := kafka.NewBroker(brokers, "")
+	t.Cleanup(broker.Close)
+	writer := broker.NewWriter(topic)
+	dlq := broker.NewWriter(dlqTopic)
 	t.Cleanup(func() {
 		if err := writer.Close(); err != nil {
 			t.Error(err)
@@ -76,7 +78,7 @@ func TestTripCommandsKafkaIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumer, err := kafka.StartConsumer(brokers, group, topic, handler.Handle, logger)
+	consumer, err := broker.StartConsumer(group, topic, handler.Handle, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,7 @@ func TestTripCommandsKafkaIntegration(t *testing.T) {
 	}
 
 	waitForCommandOffset(t, ctx, client, group, topic, 5)
-	assertCommandLag(t, brokers, group, topic, logger)
+	assertCommandLag(t, broker, group, topic, logger)
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE user_id=$1", user).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("found %d trips, want 2: %v", count, err)
@@ -214,7 +216,7 @@ func waitForCommandOffset(t *testing.T, ctx context.Context, client *kafkago.Cli
 	}
 }
 
-func assertCommandLag(t *testing.T, brokers []string, group, topic string, logger *slog.Logger) {
+func assertCommandLag(t *testing.T, broker *kafka.Broker, group, topic string, logger *slog.Logger) {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -223,7 +225,7 @@ func assertCommandLag(t *testing.T, brokers []string, group, topic string, logge
 			t.Error(err)
 		}
 	})
-	if err := kafka.ObserveConsumerLag(brokers, group, topic, provider.Meter("test"), logger); err != nil {
+	if err := broker.ObserveConsumerLag(group, topic, provider.Meter("test"), logger); err != nil {
 		t.Fatal(err)
 	}
 	var data metricdata.ResourceMetrics

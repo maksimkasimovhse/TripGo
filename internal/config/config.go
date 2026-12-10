@@ -23,6 +23,7 @@ type Config struct {
 	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
 	BrokerBrokers         []string
+	BrokerAdvertisedAddr  string
 	TripEventsTopic       string
 	TripCommandsTopic     string
 	TripCommandsDLQTopic  string
@@ -64,6 +65,7 @@ func Load() (Config, error) {
 		PositionQueueSize:     int(getInt32("POSITION_QUEUE_SIZE", 100, &errs)),
 		PushGRPCAddr:          os.Getenv("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
+		BrokerAdvertisedAddr:  strings.TrimSpace(os.Getenv("BROKER_ADVERTISED_ADDR")),
 		TripEventsTopic:       getString("TRIP_EVENTS_TOPIC", "trip.events.v1"),
 		TripCommandsTopic:     getString("TRIP_COMMANDS_TOPIC", "trip.commands.v1"),
 		TripCommandsDLQTopic:  getString("TRIP_COMMANDS_DLQ_TOPIC", "trip.commands.v1.dlq"),
@@ -87,6 +89,10 @@ func Load() (Config, error) {
 		if broker = strings.TrimSpace(broker); broker != "" {
 			cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
 		}
+	}
+
+	if cfg.BrokerAdvertisedAddr != "" && len(cfg.BrokerBrokers) != 1 {
+		errs = append(errs, errors.New("BROKER_ADVERTISED_ADDR requires exactly one address in BROKER_BROKERS"))
 	}
 
 	cfg.LogLevel = getString("LOG_LEVEL", "info")
