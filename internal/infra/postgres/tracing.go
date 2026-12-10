@@ -83,7 +83,7 @@ func queryCollection(query string) string {
 		case "FROM", "INTO", "UPDATE":
 			name := strings.Trim(words[i+1], `"`)
 			switch name {
-			case "trips", "trip_status_history", "idempotency_keys":
+			case "trips", "trip_status_history", "idempotency_keys", "trip_positions":
 				return name
 			}
 		}
