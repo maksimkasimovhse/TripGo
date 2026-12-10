@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -21,6 +22,11 @@ type Config struct {
 	PositionQueueSize     int
 	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
+	BrokerBrokers         []string
+	TripEventsTopic       string
+	TripCommandsTopic     string
+	TripCommandsDLQTopic  string
+	ConsumerGroup         string
 
 	HTTPAddr          string
 	GRPCAddr          string
@@ -58,6 +64,10 @@ func Load() (Config, error) {
 		PositionQueueSize:     int(getInt32("POSITION_QUEUE_SIZE", 100, &errs)),
 		PushGRPCAddr:          os.Getenv("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
+		TripEventsTopic:       getString("TRIP_EVENTS_TOPIC", "trip.events.v1"),
+		TripCommandsTopic:     getString("TRIP_COMMANDS_TOPIC", "trip.commands.v1"),
+		TripCommandsDLQTopic:  getString("TRIP_COMMANDS_DLQ_TOPIC", "trip.commands.v1.dlq"),
+		ConsumerGroup:         getString("CONSUMER_GROUP", "trip-service"),
 		HTTPAddr:              getString("HTTP_ADDR", ":8080"),
 		GRPCAddr:              getString("GRPC_ADDR", ":9091"),
 		ShutdownTimeout:       getDuration("SHUTDOWN_TIMEOUT", 5*time.Second, &errs),
@@ -72,6 +82,11 @@ func Load() (Config, error) {
 		MaxConnLifetime: getDuration("DATABASE_MAX_CONN_LIFETIME", 30*time.Minute, &errs),
 		ConnectTimeout:  getDuration("DATABASE_CONNECT_TIMEOUT", 5*time.Second, &errs),
 		QueryTimeout:    getDuration("DATABASE_QUERY_TIMEOUT", 3*time.Second, &errs),
+	}
+	for _, broker := range strings.Split(os.Getenv("BROKER_BROKERS"), ",") {
+		if broker = strings.TrimSpace(broker); broker != "" {
+			cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
+		}
 	}
 
 	cfg.LogLevel = getString("LOG_LEVEL", "info")

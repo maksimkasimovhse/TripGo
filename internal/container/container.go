@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	kafkago "github.com/segmentio/kafka-go"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/grpc"
@@ -19,6 +20,8 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"github.com/maksimkasimovhse/TripGo/internal/config"
+	"github.com/maksimkasimovhse/TripGo/internal/consumer/tripcommands"
+	"github.com/maksimkasimovhse/TripGo/internal/domain/trip"
 	"github.com/maksimkasimovhse/TripGo/internal/gateway/push"
 	api "github.com/maksimkasimovhse/TripGo/internal/generated"
 	tripv1 "github.com/maksimkasimovhse/TripGo/internal/generated/trip/v1"
@@ -34,6 +37,7 @@ import (
 	finishhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/finish"
 	gethttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/get"
 	positionhttp "github.com/maksimkasimovhse/TripGo/internal/http/trip/positions"
+	"github.com/maksimkasimovhse/TripGo/internal/infra/kafka"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/postgres/transaction"
 	"github.com/maksimkasimovhse/TripGo/internal/infra/telemetry"
@@ -51,6 +55,9 @@ type Container struct {
 	GRPCServer *grpc.Server
 	positions  *positionworker.Pool
 	push       *push.Client
+	events     *kafkago.Writer
+	dlq        *kafkago.Writer
+	commands   *kafka.Consumer
 	pool       *pgxpool.Pool
 	tracing    *sdktrace.TracerProvider
 	metrics    *sdkmetric.MeterProvider
@@ -98,9 +105,19 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 
 	txm := transaction.New(pool, pgx.ReadCommitted, cfgEnv.QueryTimeout)
 
-	createUC := createuc.New(logger, txm, tripRepo, historyRepo, tripMetrics.Created)
+	createUC := createuc.New(logger, txm, tripRepo, historyRepo, tripMetrics.Created, tripRepo)
 	getUC := getuc.New(tripRepo)
-	finishUC := finishuc.New(logger, txm, tripRepo, historyRepo, tripMetrics.Completed)
+	var publisher interface {
+		PublishTripCompleted(context.Context, trip.Trip) error
+	}
+	if len(cfgEnv.BrokerBrokers) > 0 {
+		resources.events = kafka.NewWriter(cfgEnv.BrokerBrokers, cfgEnv.TripEventsTopic)
+		publisher, err = kafka.NewTripCompletedPublisher(resources.events, cfgEnv.TripEventsTopic, resources.metrics.Meter("tripgo/kafka"))
+		if err != nil {
+			return Container{}, err
+		}
+	}
+	finishUC := finishuc.New(logger, txm, tripRepo, historyRepo, tripMetrics.Completed, publisher)
 	idempotencyUC := idempotency.New(idempotencyKeyRepo)
 
 	createHandler := createhttp.New(logger, &createUC)
@@ -176,6 +193,21 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 	healthv1.RegisterHealthServer(resources.GRPCServer, healthServer)
 	reflection.Register(resources.GRPCServer)
 
+	if len(cfgEnv.BrokerBrokers) > 0 {
+		resources.dlq = kafka.NewWriter(cfgEnv.BrokerBrokers, cfgEnv.TripCommandsDLQTopic)
+		meter := resources.metrics.Meter("tripgo/kafka")
+		if err := kafka.ObserveConsumerLag(cfgEnv.BrokerBrokers, cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, meter, logger); err != nil {
+			return Container{}, err
+		}
+		handler, err := tripcommands.New(&createUC, resources.dlq, logger, meter)
+		if err != nil {
+			return Container{}, err
+		}
+		resources.commands, err = kafka.StartConsumer(cfgEnv.BrokerBrokers, cfgEnv.ConsumerGroup, cfgEnv.TripCommandsTopic, handler.Handle, logger)
+		if err != nil {
+			return Container{}, err
+		}
+	}
 	resources.Server = srv
 	workers.Start(context.WithoutCancel(ctx), positionworker.NewTicker(cfgEnv.PositionCheckInterval))
 	resources.positions = workers
@@ -184,6 +216,14 @@ func New(ctx context.Context, logger *slog.Logger, cfgEnv *config.Config) (Conta
 }
 
 func (c *Container) Close(ctx context.Context) error {
+	var consumerErr error
+	if c.commands != nil {
+		consumerErr = c.commands.Stop(ctx)
+	}
+	var dlqErr error
+	if c.dlq != nil {
+		dlqErr = c.dlq.Close()
+	}
 	var workerErr error
 	if c.positions != nil {
 		workerErr = c.positions.Stop(ctx)
@@ -191,6 +231,10 @@ func (c *Container) Close(ctx context.Context) error {
 	var pushErr error
 	if c.push != nil {
 		pushErr = c.push.Close()
+	}
+	var eventsErr error
+	if c.events != nil {
+		eventsErr = c.events.Close()
 	}
 	var metricsErr error
 	if c.metrics != nil {
@@ -209,5 +253,5 @@ func (c *Container) Close(ctx context.Context) error {
 			poolErr = ctx.Err()
 		}
 	}
-	return errors.Join(workerErr, pushErr, metricsErr, poolErr, c.tracing.Shutdown(ctx))
+	return errors.Join(consumerErr, dlqErr, workerErr, pushErr, eventsErr, metricsErr, poolErr, c.tracing.Shutdown(ctx))
 }

@@ -68,7 +68,7 @@ func TestCreateSuccess(t *testing.T) {
 			}),
 	)
 
-	uc := create.New(logger, txm, repo, history, counter)
+	uc := create.New(logger, txm, repo, history, counter, nil)
 	got, err := uc.Create(ctx, input)
 	if err != nil {
 		t.Fatalf("Create() error = %v, want nil", err)
@@ -141,7 +141,7 @@ func TestCreateInvalidInput(t *testing.T) {
 			input := validInput()
 			tt.change(&input)
 
-			uc := create.New(slog.New(slog.DiscardHandler), txm, repo, history, noop.Int64Counter{})
+			uc := create.New(slog.New(slog.DiscardHandler), txm, repo, history, noop.Int64Counter{}, nil)
 			got, err := uc.Create(context.Background(), input)
 
 			var validationErr *trip.ValidationError
@@ -219,7 +219,7 @@ func TestCreateDependencyErrors(t *testing.T) {
 				}
 			}
 
-			uc := create.New(logger, txm, repo, history, counter)
+			uc := create.New(logger, txm, repo, history, counter, nil)
 			got, err := uc.Create(ctx, input)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Create() error = %v, want %v", err, tt.wantErr)

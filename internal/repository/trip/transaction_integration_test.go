@@ -26,8 +26,8 @@ func TestTripLifecycleHistoryCommitIntegration(t *testing.T) {
 	trips := repository.NewTripRepository(pool, 3*time.Second)
 	history := repository.NewStatusHistoryRepository(pool, 3*time.Second)
 	txm := transaction.New(pool, pgx.ReadCommitted, 3*time.Second)
-	creator := createuc.New(slog.New(slog.DiscardHandler), txm, trips, history, noop.Int64Counter{})
-	finisher := finishuc.New(slog.New(slog.DiscardHandler), txm, trips, history, noop.Int64Counter{})
+	creator := createuc.New(slog.New(slog.DiscardHandler), txm, trips, history, noop.Int64Counter{}, nil)
+	finisher := finishuc.New(slog.New(slog.DiscardHandler), txm, trips, history, noop.Int64Counter{}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
