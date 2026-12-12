@@ -18,10 +18,11 @@ type Usecase struct {
 	tripRepo    tripRepo
 	historyRepo historyRepo
 	created     metric.Int64Counter
+	inbox       commandInbox
 }
 
-func New(logger *slog.Logger, txm txManager, tripRepo tripRepo, historyRepo historyRepo, created metric.Int64Counter) Usecase {
-	return Usecase{logger: logger, txm: txm, tripRepo: tripRepo, historyRepo: historyRepo, created: created}
+func New(logger *slog.Logger, txm txManager, tripRepo tripRepo, historyRepo historyRepo, created metric.Int64Counter, inbox commandInbox) Usecase {
+	return Usecase{logger: logger, txm: txm, tripRepo: tripRepo, historyRepo: historyRepo, created: created, inbox: inbox}
 }
 
 type Input struct {
@@ -36,6 +37,22 @@ type Input struct {
 }
 
 func (u *Usecase) Create(ctx context.Context, input Input) (trip.Trip, error) {
+	ride, _, err := u.create(ctx, input, uuid.Nil)
+	return ride, err
+}
+
+func (u *Usecase) CreateFromCommand(ctx context.Context, commandID uuid.UUID, input Input) (bool, error) {
+	if u.inbox == nil {
+		return false, fmt.Errorf("command inbox is not configured")
+	}
+	if commandID == uuid.Nil {
+		return false, fmt.Errorf("command_id is required")
+	}
+	_, created, err := u.create(ctx, input, commandID)
+	return created, err
+}
+
+func (u *Usecase) create(ctx context.Context, input Input, commandID uuid.UUID) (trip.Trip, bool, error) {
 	tripForCreate := trip.Trip{
 		ID:             input.ID,
 		UserID:         input.UserID,
@@ -50,20 +67,34 @@ func (u *Usecase) Create(ctx context.Context, input Input) (trip.Trip, error) {
 	}
 
 	if err := tripForCreate.Validate(); err != nil {
-		return trip.Trip{}, err
+		return trip.Trip{}, false, err
 	}
 
+	created := true
 	err := u.txm.Do(ctx, func(ctx context.Context) error {
+		if commandID != uuid.Nil {
+			recorded, err := u.inbox.TryRecord(ctx, commandID, tripForCreate.ID)
+			if err != nil {
+				return err
+			}
+			created = recorded
+			if !created {
+				return nil
+			}
+		}
 		if err := u.tripRepo.Create(ctx, tripForCreate); err != nil {
 			return err
 		}
 		return u.historyRepo.Add(ctx, tripForCreate.ID, nil, trip.StatusActive, tripForCreate.StartedAt)
 	})
 	if err != nil {
-		return trip.Trip{}, fmt.Errorf("create trip: %w", err)
+		return trip.Trip{}, false, fmt.Errorf("create trip: %w", err)
+	}
+	if !created {
+		return trip.Trip{}, false, nil
 	}
 
 	u.created.Add(ctx, 1)
 	u.logger.InfoContext(ctx, "trip created", "trip_id", tripForCreate.ID.String())
-	return tripForCreate, nil
+	return tripForCreate, true, nil
 }

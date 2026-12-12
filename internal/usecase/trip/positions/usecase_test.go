@@ -73,7 +73,7 @@ func TestListPositions(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	repo := NewMockrepository(ctrl)
 	id := uuid.New()
-	repo.EXPECT().ListPositions(t.Context(), id).Return(nil, trip.ErrTripNotFound)
+	repo.EXPECT().ListPositions(t.Context(), id, trip.PositionFilter{}).Return(nil, trip.ErrTripNotFound)
 	uc := positions.New(repo, nil, nil, noop.Int64Counter{}, time.Now)
 	if _, err := uc.List(t.Context(), id); !errors.Is(err, trip.ErrTripNotFound) {
 		t.Fatalf("List error=%v", err)

@@ -103,6 +103,18 @@ func TestPositionsTransaction(t *testing.T) {
 	if len(route) != 3 || !route[0].RecordedAt.Before(now) || route[1].ID >= route[2].ID {
 		t.Fatalf("unexpected route: %+v", route)
 	}
+	filtered, err := uc.ListFiltered(ctx, ride.ID, trip.PositionFilter{From: &now, To: &now, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered) != 1 || filtered[0].ID != route[1].ID {
+		t.Fatalf("filtered route = %+v, want only point %d", filtered, route[1].ID)
+	}
+	after := now.Add(time.Nanosecond)
+	filtered, err = uc.ListFiltered(ctx, ride.ID, trip.PositionFilter{From: &after})
+	if err != nil || len(filtered) != 0 {
+		t.Fatalf("filtered route = %+v, error = %v, want empty route", filtered, err)
+	}
 	if _, err := uc.List(ctx, uuid.New()); !errors.Is(err, trip.ErrTripNotFound) {
 		t.Fatalf("missing route: %v", err)
 	}

@@ -2,7 +2,8 @@
 
 Сервис поездок TripGo. Лабораторная работа 1: HTTP API по контракту OpenAPI,
 хранение в PostgreSQL, собственный менеджер транзакций. ЛР3 добавляет маршрут
-поездки и фоновый опрос координат через Push Service.
+поездки и фоновый опрос координат через Push Service. В ЛР4 операции поездок
+доступны также по gRPC, а Push-гейтвей вызывает `SendPush` по gRPC.
 
 ## Требования
 
@@ -39,7 +40,8 @@ curl -i localhost:8080/ready
 
 | Команда | Что делает |
 |---|---|
-| `make generate` | генерирует OpenAPI-код и все моки через `go:generate` |
+| `make generate` | генерирует Go-код из OpenAPI и Protobuf, а также моки |
+| `make generate-proto` | генерирует Go-код из контрактов TripGo и Push Service. Требует `protoc` в `PATH` |
 | `make migrate` | применяет миграции (`goose up`) |
 | `make migrate-down` | откатывает последнюю миграцию |
 | `make migrate-status` | показывает состояние миграций |
@@ -57,6 +59,7 @@ curl -i localhost:8080/ready
 |---|---|---|---|
 | `DATABASE_URL` | да | — | строка подключения к PostgreSQL |
 | `HTTP_ADDR` | нет | `:8080` | адрес HTTP-сервера |
+| `GRPC_ADDR` | нет | `:9091` | адрес gRPC-сервера |
 | `LOG_LEVEL` | нет | `info` | `debug`, `info`, `warn`, `error` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | нет | `http://localhost:4317` для gRPC, `http://localhost:4318` для HTTP | адрес Collector; для ЛР3 берите из `.env` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | нет | `grpc` | `grpc` или `http/protobuf` |
@@ -82,6 +85,101 @@ curl -i localhost:8080/ready
 задано с ошибкой (например, `SHUTDOWN_TIMEOUT=10 секунд`) или если база
 недоступна на старте. Все проблемы конфигурации выводятся одной ошибкой.
 
+## gRPC API
+
+Сервис `tripgo.trip.v1.TripService` слушает `GRPC_ADDR`. HTTP и gRPC используют
+одни и те же юзкейсы. Контракт находится в
+[`trip_service.proto`](contracts/proto/trip/v1/trip_service.proto).
+
+| Метод | Запрос | Ответ |
+|---|---|---|
+| `CreateTrip` | `CreateTripRequest`, данные новой поездки | `Trip` |
+| `GetTrip` | `GetTripRequest`, ID поездки | `Trip` |
+| `FinishTrip` | `FinishTripRequest`, ID поездки | `Trip` с завершённым статусом |
+| `AddPosition` | `AddPositionRequest`, ID поездки, координаты и время записи | `Position` |
+| `ListPositions` | `ListPositionsRequest`, ID поездки и необязательные фильтры | `ListPositionsResponse` |
+
+У `ListPositions` границы `from` и `to` включительные, фильтр применяется к
+`recorded_at`. Точки отсортированы по времени записи и ID. `limit` ограничивает
+число точек в этом порядке, `0` означает отсутствие ограничения. Если поездка
+существует и подходящих точек нет, метод возвращает пустой список.
+
+| Ошибка | Код gRPC | HTTP |
+|---|---|---|
+| Невалидный запрос или доменная ошибка валидации | `INVALID_ARGUMENT` | `400` |
+| `ErrTripNotFound` | `NOT_FOUND` | `404` |
+| `ErrTripCompleted` | `FAILED_PRECONDITION` | `409` |
+| `ErrDriverBusy` | `ALREADY_EXISTS` | `409` |
+| Внутренняя ошибка | `INTERNAL` | `500` |
+
+После `make run` выполни в другом терминале. Для `GetTrip` возьми `id` из
+ответа на создание поездки.
+
+```bash
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"service":""}' localhost:9091 grpc.health.v1.Health/Check
+
+TRIP_ID='вставь UUID существующей поездки'
+grpcurl -plaintext -d "{\"trip_id\":\"$TRIP_ID\"}" \
+  localhost:9091 tripgo.trip.v1.TripService/GetTrip
+curl -sS "http://localhost:8080/api/v1/trips/$TRIP_ID"
+```
+
+`list` использует reflection, а `Health/Check` проверяет статус gRPC-сервера.
+Входящие unary RPC логируются, продолжают трейс из `traceparent` и записывают
+`rpc.server.duration` с именем метода и кодом gRPC. На остановке сервер ждёт
+завершения текущих RPC через `GracefulStop` в рамках общего `SHUTDOWN_TIMEOUT`.
+
+## Событие завершения поездки
+
+Если задан `BROKER_BROKERS` из окружения ЛР4, сервис публикует JSON-событие
+`trip.completed` в `TRIP_EVENTS_TOPIC` (по умолчанию `trip.events.v1`). Ключ сообщения —
+`trip_id`. Заголовки — `event_type`, `event_id` и `content-type: application/json`.
+Событие публикуется после коммита, независимо от транспорта, через который завершили поездку.
+
+Событие может потеряться, если процесс упадёт между коммитом и отправкой или если
+брокер не примет сообщение. Ошибка публикации фиксируется в логе и счётчике
+`tripgo.events.published{result="error"}`. Клиенту возвращается завершённая поездка.
+
+## Команды создания поездок
+
+Группа `trip-service` читает `trip.commands.v1`. Ключ сообщения — UUID водителя
+из поля `driver_id`, заголовок — `content-type: application/json`. Топик, группа
+и DLQ настраиваются через `TRIP_COMMANDS_TOPIC`, `CONSUMER_GROUP` и
+`TRIP_COMMANDS_DLQ_TOPIC`.
+
+В Redpanda Console опубликуйте JSON с полями `command_id`, `user_id`, `driver_id`,
+`start_point`, `end_point`, `price` и `issued_at`. Координаты содержат
+`latitude` и `longitude`, `issued_at` передаётся в RFC 3339.
+Для нового прогона используйте новые UUID команды и водителя.
+
+Сервис сохраняет `command_id` в `processed_commands` в одной транзакции с
+поездкой и её историей. Повтор с тем же `command_id` подтверждается без
+создания второй поездки. Внутри партиции сообщения обрабатываются по порядку,
+до четырёх партиций могут обрабатывать команды параллельно.
+
+| Результат обработки | Действие consumer |
+| --- | --- |
+| Поездка создана | Коммитит оффсет после коммита в PostgreSQL. |
+| Повторный `command_id` | Коммитит оффсет, поездка уже есть. |
+| Команда не разобралась или не обработалась | Сохраняет сообщение в `trip.commands.v1.dlq` и коммитит оффсет после подтверждения записи в DLQ. |
+| Запись в DLQ или коммит оффсета завершились ошибкой | Команда может быть доставлена повторно. |
+
+DLQ сохраняет исходные ключ, тело и заголовки сообщения и добавляет:
+
+| Заголовок | Значение |
+| --- | --- |
+| `dlq.reason` | `invalid_command`, `driver_busy` или `processing_error` |
+| `dlq.error` | Текст ошибки |
+| `dlq.original_topic` | Исходный топик |
+| `dlq.original_partition` | Номер исходной партиции |
+| `dlq.original_offset` | Оффсет сообщения в исходной партиции |
+| `dlq.occurred_at` | Время отправки в DLQ в UTC |
+
+Результаты видны в счётчике `tripgo.commands.consumed` с метками `ok`,
+`duplicate` и `dlq`. Метрика `tripgo.consumer.lag` показывает отставание группы
+по всем партициям топика.
+
 ## Docker-образ
 
 Сборка и запуск:
@@ -102,11 +200,16 @@ curl -i localhost:8080/ready
 
 Ожидаемый ответ на обе команды: `200 OK` и `{"status":"ok"}`.
 
-Контейнер подключается к PostgreSQL через docker-сеть `kind`, по имени узла
-кластера и NodePort (`tripgo-local-control-plane:30303` для lab 03). Порт, который
-`tripgoctl` пробрасывает на хост (`localhost:2xxxx`), слушает только
-`127.0.0.1`, поэтому из контейнера он недоступен. Сеть и адрес можно
-переопределить: `make docker-run DOCKER_NETWORK=... DOCKER_DATABASE_URL=...`.
+По умолчанию с хоста доступны HTTP на порту 8080 и gRPC на порту 9091.
+Порты хоста можно переопределить через `DOCKER_HTTP_PORT` и `DOCKER_GRPC_PORT`.
+
+Контейнер подключается к сервисам через сеть `kind` по имени узла кластера
+и NodePort. Для ЛР4 это `30403` (PostgreSQL), `30409` (Push Service) и `30402`
+(Redpanda). Адрес брокера для контейнера задаётся через `DOCKER_BROKER_BROKERS`.
+Учебная Redpanda объявляет адрес `localhost:24092` в метаданных Kafka.
+`DOCKER_BROKER_ADVERTISED_ADDR` задаёт этот адрес, чтобы TripGo использовал
+вместо него доступный из контейнера NodePort. Для брокера, чей объявленный
+адрес уже доступен из контейнера, передайте `DOCKER_BROKER_ADVERTISED_ADDR=`.
 
 **Размер итогового образа:** 22.8 MB на диске (`docker images`, колонка
 `DISK USAGE`), около 5.2 MB в сжатом виде (`CONTENT SIZE`).
@@ -494,8 +597,8 @@ go test -race -tags=integration ./internal/repository/trip -run TestTripCreateAn
 | `POSITION_STALE_AFTER` | `60s` | Сколько времени может пройти без координат |
 | `POSITION_WORKERS` | `4` | Число воркеров |
 | `POSITION_QUEUE_SIZE` | `100` | Максимум ожидающих задач |
-| `PUSH_HTTP_URL` | обязательна | HTTP-адрес из `.env` от `tripgoctl` |
-| `PUSH_REQUEST_TIMEOUT` | `1s` | Таймаут задачи, включая повторную проверку БД и HTTP |
+| `PUSH_GRPC_ADDR` | обязательна | Адрес gRPC из `.env` от `tripgoctl` |
+| `PUSH_REQUEST_TIMEOUT` | `1s` | Таймаут задачи, включая повторную проверку БД и вызов Push Service |
 | `POSITION_SCAN_BATCH_SIZE` | `100` | Размер порции. `0` включает базовый режим с одним запросом |
 | `POSITION_PRIORITY_QUEUE` | `false` | По умолчанию FIFO-канал. `true` включает порядок по времени и ID для всей очереди |
 
@@ -514,17 +617,22 @@ go test -race -tags=integration ./internal/repository/trip -run TestTripCreateAn
 он отменяется. В FIFO-режиме воркер пропускает отменённую запись из канала,
 в приоритетном режиме она удаляется из очереди сразу. Перед пушем воркер
 повторно проверяет актуальность в БД, чтобы не отправить запрос по устаревшему
-результату сканера. Для уже начатой отправки отменяется контекст HTTP-запроса.
+результату сканера. Для уже начатой отправки отменяется контекст RPC.
+
+Push-гейтвей вызывает `SendPush` по gRPC через одно соединение на весь сервис.
+Для локальной заглушки используется соединение без TLS. Воркеры обращаются к
+тому же `RequestPosition`. Длительность и код результата видны в
+`rpc.client.duration`, а ошибки логируются с полем `grpc_code`.
 
 Точка сохраняется вместе с обновлением `last_position_at` в одной транзакции.
 Условный UPDATE блокирует строку поездки и проверяет активный статус.
 `GREATEST` сохраняет более позднее время. GET возвращает точки в порядке
 `recorded_at, id`, для существующей поездки без точек возвращается пустой массив.
 
-При остановке сначала закрывается HTTP и завершаются текущие запросы. Затем
-останавливается сканер, воркеры дорабатывают очередь и закрываются HTTP-клиент,
-телеметрия и пул БД. Всё укладывается в общий `SHUTDOWN_TIMEOUT`. По окончании
-бюджета воркеры получают отмену. Задачи в памяти не переживают принудительный
+При остановке HTTP- и gRPC-серверы дожидаются текущих запросов. Затем
+останавливается сканер. После обработки очереди закрываются gRPC-соединение
+с Push Service, телеметрия и пул БД. На всё выделяется общий
+`SHUTDOWN_TIMEOUT`. По окончании бюджета воркеры получают отмену. Задачи в памяти не переживают принудительный
 выход, при следующем запуске сканер снова найдёт устаревшие поездки.
 
 Проверки: `make test`, `make lint`, `make test-integration`.

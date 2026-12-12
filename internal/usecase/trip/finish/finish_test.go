@@ -21,6 +21,12 @@ import (
 
 func TestFinishSuccess(t *testing.T) {
 	t.Parallel()
+	t.Run("event published", func(t *testing.T) { testFinishedTrip(t, nil) })
+	t.Run("broker failed", func(t *testing.T) { testFinishedTrip(t, errors.New("broker unavailable")) })
+}
+
+func testFinishedTrip(t *testing.T, publishErr error) {
+	t.Helper()
 
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil))
@@ -34,6 +40,8 @@ func TestFinishSuccess(t *testing.T) {
 	txCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	active := activeTrip()
+	publisher := NewMockCompletedPublisher(ctrl)
+	committed := false
 
 	txm.EXPECT().Do(ctx, gomock.Any()).
 		DoAndReturn(func(_ context.Context, fn func(context.Context) error) error {
@@ -46,6 +54,7 @@ func TestFinishSuccess(t *testing.T) {
 			if counter.value != 0 {
 				t.Error("trip counted before transaction commit")
 			}
+			committed = true
 			return nil
 		})
 
@@ -78,7 +87,14 @@ func TestFinishSuccess(t *testing.T) {
 			}),
 	)
 
-	uc := finish.New(logger, txm, repo, history, counter)
+	publisher.EXPECT().PublishTripCompleted(ctx, gomock.Any()).
+		DoAndReturn(func(_ context.Context, ride trip.Trip) error {
+			if !committed || !reflect.DeepEqual(ride, saved) {
+				t.Errorf("published trip = %+v, want committed trip %+v", ride, saved)
+			}
+			return publishErr
+		})
+	uc := finish.New(logger, txm, repo, history, counter, publisher)
 	got, err := uc.Finish(ctx, active.ID)
 	if err != nil {
 		t.Fatalf("Finish() error = %v, want nil", err)
@@ -96,11 +112,21 @@ func TestFinishSuccess(t *testing.T) {
 		t.Fatal("FinishedAt is nil")
 	}
 	var record map[string]any
-	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+	decoder := json.NewDecoder(&output)
+	if err := decoder.Decode(&record); err != nil {
 		t.Fatalf("expected one JSON business event: %v", err)
 	}
 	if record["msg"] != "trip completed" || record["trip_id"] != active.ID.String() || record["level"] != "INFO" {
 		t.Errorf("business event = %+v", record)
+	}
+	if publishErr != nil {
+		var failure map[string]any
+		if err := decoder.Decode(&failure); err != nil {
+			t.Fatalf("expected JSON publication error: %v", err)
+		}
+		if failure["level"] != "ERROR" || failure["error"] != publishErr.Error() {
+			t.Errorf("publication failure log = %+v", failure)
+		}
 	}
 }
 
@@ -185,7 +211,7 @@ func TestFinishErrors(t *testing.T) {
 				}
 			}
 
-			uc := finish.New(logger, txm, repo, history, counter)
+			uc := finish.New(logger, txm, repo, history, counter, NewMockCompletedPublisher(ctrl))
 			got, err := uc.Finish(ctx, loaded.ID)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Finish() error = %v, want %v", err, tt.wantErr)

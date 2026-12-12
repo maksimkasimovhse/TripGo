@@ -18,10 +18,11 @@ type Usecase struct {
 	tripRepo    tripRepo
 	historyRepo historyRepo
 	completed   metric.Int64Counter
+	publisher   completedPublisher
 }
 
-func New(logger *slog.Logger, txm txManager, tripRepo tripRepo, historyRepo historyRepo, completed metric.Int64Counter) Usecase {
-	return Usecase{logger: logger, txm: txm, tripRepo: tripRepo, historyRepo: historyRepo, completed: completed}
+func New(logger *slog.Logger, txm txManager, tripRepo tripRepo, historyRepo historyRepo, completed metric.Int64Counter, publisher completedPublisher) Usecase {
+	return Usecase{logger: logger, txm: txm, tripRepo: tripRepo, historyRepo: historyRepo, completed: completed, publisher: publisher}
 }
 
 func (u *Usecase) Finish(ctx context.Context, tripID uuid.UUID) (trip.Trip, error) {
@@ -53,5 +54,10 @@ func (u *Usecase) Finish(ctx context.Context, tripID uuid.UUID) (trip.Trip, erro
 
 	u.completed.Add(ctx, 1)
 	u.logger.InfoContext(ctx, "trip completed", "trip_id", tripForFinish.ID.String())
+	if u.publisher != nil {
+		if err := u.publisher.PublishTripCompleted(ctx, tripForFinish); err != nil {
+			u.logger.ErrorContext(ctx, "publish trip.completed failed", "trip_id", tripForFinish.ID.String(), "error", err)
+		}
+	}
 	return tripForFinish, nil
 }

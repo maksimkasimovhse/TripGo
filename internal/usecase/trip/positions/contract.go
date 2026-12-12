@@ -14,7 +14,7 @@ import (
 type repository interface {
 	TouchPosition(context.Context, uuid.UUID, time.Time) error
 	InsertPosition(context.Context, trip.Position) (trip.Position, error)
-	ListPositions(context.Context, uuid.UUID) ([]trip.Position, error)
+	ListPositions(context.Context, uuid.UUID, trip.PositionFilter) ([]trip.Position, error)
 }
 
 type txManager interface {

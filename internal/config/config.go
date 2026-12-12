@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -19,10 +20,17 @@ type Config struct {
 	PositionStaleAfter    time.Duration
 	PositionWorkers       int
 	PositionQueueSize     int
-	PushHTTPURL           string
+	PushGRPCAddr          string
 	PushRequestTimeout    time.Duration
+	BrokerBrokers         []string
+	BrokerAdvertisedAddr  string
+	TripEventsTopic       string
+	TripCommandsTopic     string
+	TripCommandsDLQTopic  string
+	ConsumerGroup         string
 
 	HTTPAddr          string
+	GRPCAddr          string
 	ShutdownTimeout   time.Duration
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       time.Duration
@@ -55,9 +63,15 @@ func Load() (Config, error) {
 		PositionStaleAfter:    getDuration("POSITION_STALE_AFTER", 60*time.Second, &errs),
 		PositionWorkers:       int(getInt32("POSITION_WORKERS", 4, &errs)),
 		PositionQueueSize:     int(getInt32("POSITION_QUEUE_SIZE", 100, &errs)),
-		PushHTTPURL:           os.Getenv("PUSH_HTTP_URL"),
+		PushGRPCAddr:          os.Getenv("PUSH_GRPC_ADDR"),
 		PushRequestTimeout:    getDuration("PUSH_REQUEST_TIMEOUT", time.Second, &errs),
+		BrokerAdvertisedAddr:  strings.TrimSpace(os.Getenv("BROKER_ADVERTISED_ADDR")),
+		TripEventsTopic:       getString("TRIP_EVENTS_TOPIC", "trip.events.v1"),
+		TripCommandsTopic:     getString("TRIP_COMMANDS_TOPIC", "trip.commands.v1"),
+		TripCommandsDLQTopic:  getString("TRIP_COMMANDS_DLQ_TOPIC", "trip.commands.v1.dlq"),
+		ConsumerGroup:         getString("CONSUMER_GROUP", "trip-service"),
 		HTTPAddr:              getString("HTTP_ADDR", ":8080"),
+		GRPCAddr:              getString("GRPC_ADDR", ":9091"),
 		ShutdownTimeout:       getDuration("SHUTDOWN_TIMEOUT", 5*time.Second, &errs),
 		ReadHeaderTimeout:     getDuration("HTTP_READ_HEADER_TIMEOUT", 2*time.Second, &errs),
 		ReadTimeout:           getDuration("HTTP_READ_TIMEOUT", 10*time.Second, &errs),
@@ -70,6 +84,15 @@ func Load() (Config, error) {
 		MaxConnLifetime: getDuration("DATABASE_MAX_CONN_LIFETIME", 30*time.Minute, &errs),
 		ConnectTimeout:  getDuration("DATABASE_CONNECT_TIMEOUT", 5*time.Second, &errs),
 		QueryTimeout:    getDuration("DATABASE_QUERY_TIMEOUT", 3*time.Second, &errs),
+	}
+	for _, broker := range strings.Split(os.Getenv("BROKER_BROKERS"), ",") {
+		if broker = strings.TrimSpace(broker); broker != "" {
+			cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
+		}
+	}
+
+	if cfg.BrokerAdvertisedAddr != "" && len(cfg.BrokerBrokers) != 1 {
+		errs = append(errs, errors.New("BROKER_ADVERTISED_ADDR requires exactly one address in BROKER_BROKERS"))
 	}
 
 	cfg.LogLevel = getString("LOG_LEVEL", "info")
@@ -85,8 +108,8 @@ func Load() (Config, error) {
 	if cfg.PositionWorkers <= 0 || cfg.PositionQueueSize <= 0 {
 		errs = append(errs, errors.New("POSITION_WORKERS and POSITION_QUEUE_SIZE must be positive"))
 	}
-	if cfg.PushHTTPURL == "" {
-		errs = append(errs, errors.New("PUSH_HTTP_URL is required"))
+	if cfg.PushGRPCAddr == "" {
+		errs = append(errs, errors.New("PUSH_GRPC_ADDR is required"))
 	}
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
